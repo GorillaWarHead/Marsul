@@ -64,25 +64,9 @@ jobs:
                   print(f'number={number}', file=out)
           PY
 
-      - name: Run inbox and badge tests
+      - name: Test, build and verify Apple silicon ZIP
         if: steps.version.outputs.number != ''
-        run: |
-          node test.cjs
-          xcrun swiftc BadgeGate.swift GateTests.swift -o "$RUNNER_TEMP/MarsulGateTests"
-          "$RUNNER_TEMP/MarsulGateTests"
-
-      - name: Build and verify Apple silicon ZIP
-        if: steps.version.outputs.number != ''
-        env:
-          VERSION: ${{ steps.version.outputs.number }}
-        run: |
-          bash build.sh
-          xcrun lipo Marsul.app/Contents/MacOS/Marsul -verify_arch arm64
-          archive="Marsul-Mac-$VERSION.zip"
-          ditto -c -k --keepParent Marsul.app "$archive"
-          ditto -x -k "$archive" "$RUNNER_TEMP/verify"
-          codesign --verify --strict "$RUNNER_TEMP/verify/Marsul.app"
-          shasum -a 256 "$archive" > "$archive.sha256"
+        run: bash scripts/check-release.sh
 
       - name: Publish GitHub release
         if: steps.version.outputs.number != ''

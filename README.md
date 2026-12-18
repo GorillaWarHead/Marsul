@@ -71,6 +71,18 @@ WebKit persists the Facebook session on your Mac. Marsul runs no separate backen
 | [Icon.swift](Icon.swift) | Generates the app icon during the build |
 | [Info.plist](Info.plist) | Bundle metadata and camera and microphone usage descriptions |
 
+### Pre-push checks
+
+On an Apple silicon Mac with Node.js and Xcode, enable the hook once per clone.
+
+```sh
+bash scripts/install-hooks.sh
+```
+
+Each push checks the committed snapshot at each distinct outgoing branch or tag tip in a temporary directory. Uncommitted edits stay out of the build. Deleting a remote branch or tag skips the checks. A failed test, build, ARM64 check, signature verification or ZIP checksum blocks the push. GitHub Actions runs the same release checks before publishing.
+
+Run the checks on your latest commit without pushing with `bash scripts/pre-push --check-head`. The hook needs Node.js on Git’s PATH. If you use nvm, push from a terminal with Node.js active. The WebKit fixture below remains a separate interactive test.
+
 ### Tests
 
 Use a recent Node.js release for the JavaScript tests. No npm install is needed.

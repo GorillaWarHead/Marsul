@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/marsul-push.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+
+check_commit() {
+  local commit="$1" tree="$scratch/$1"
+  [[ ! -d "$tree" ]] || return 0
+  echo "Marsul: testing ${commit:0:10} before push..."
+  mkdir "$tree"
+  git archive --format=tar "$commit" | tar -xf - -C "$tree"
+  local check="$tree/scripts/check-release.sh"
+  # Older revisions may predate the shared release check.
+  if [[ ! -f "$check" ]]; then
+    mkdir -p "$tree/scripts"
+    cp "$root/scripts/check-release.sh" "$check"
+  fi
+  bash "$check" </dev/null
+  echo "Marsul: checks passed for ${commit:0:10}."
+}
+
+if [[ ${1:-} == --check-head ]]; then
+  check_commit "$(git rev-parse HEAD)"
+  exit 0
+fi
+while read -r local_ref oid remote_ref old_oid; do
+  [[ "$oid" =~ ^0+$ ]] && continue
+  if commit=$(git rev-parse --verify --quiet "$oid^{commit}"); then
+    check_commit "$commit"
+  elif [[ "$remote_ref" == refs/heads/* ]]; then
+    echo "Cannot read branch tip $oid" >&2
+    exit 1
+  fi
+done
+exit 0
