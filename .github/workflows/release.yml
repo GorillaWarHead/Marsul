@@ -77,7 +77,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.number }}
         run: |
           bash build.sh
-          lipo -verify_arch arm64 Marsul.app/Contents/MacOS/Marsul
+          xcrun lipo Marsul.app/Contents/MacOS/Marsul -verify_arch arm64
           archive="Marsul-Mac-$VERSION.zip"
           ditto -c -k --keepParent Marsul.app "$archive"
           ditto -x -k "$archive" "$RUNNER_TEMP/verify"
