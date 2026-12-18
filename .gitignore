@@ -1,0 +1,15 @@
+.DS_Store
+._*
+*.app/
+*.iconset/
+*.zip
+*.log
+.build/
+build/
+DerivedData/
+xcuserdata/
+MarsulGateTests
+.env
+.env.*
+*.p12
+*.mobileprovision
