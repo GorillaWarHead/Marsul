@@ -58,7 +58,7 @@ Keep Marsul running to receive alerts. A message in an open conversation may nev
 
 **Missing a banner?** Choose **Marsul → Test Notification** with the inbox open. The test simulates an incoming message locally. **Marsul → Inbox Status** shows chat detection, permission status and delivery information. If macOS accepted the alert but you saw no banner, check Focus, screen sharing settings and **System Settings → Notifications → Marsul**.
 
-WebKit persists the Facebook session on your Mac. Marsul runs no separate backend and adds no analytics. Native notifications include a conversation path for click-through. Notification Center may retain sender names and message text when previews are enabled. Facebook processes account and message data through its website.
+WebKit persists the Facebook session on your Mac. Marsul runs no separate backend and adds no analytics. Notification click-through uses a random token. Marsul keeps the conversation path in memory and opens the inbox if the token has expired. Notification Center may retain sender names and message text when previews are enabled. Facebook processes account and message data through its website.
 
 ## Development
 
@@ -73,7 +73,7 @@ WebKit persists the Facebook session on your Mac. Marsul runs no separate backen
 
 ### Pre-push checks
 
-On an Apple silicon Mac with Node.js and Xcode, enable the hook once per clone.
+On an Apple silicon Mac with Node.js and Xcode, review the hook, build scripts and test inputs before installing. This command trusts the current files on disk.
 
 ```sh
 bash scripts/install-hooks.sh
@@ -81,7 +81,9 @@ bash scripts/install-hooks.sh
 
 Each push checks the committed snapshot at each distinct outgoing branch or tag tip in a temporary directory. Uncommitted edits stay out of the build. Deleting a remote branch or tag skips the checks. A failed test, build, ARM64 check, signature verification or ZIP checksum blocks the push. GitHub Actions runs the same release checks before publishing.
 
-Run the checks on your latest commit without pushing with `bash scripts/pre-push --check-head`. The hook needs Node.js on Git’s PATH. If you use nvm, push from a terminal with Node.js active. The WebKit fixture below remains a separate interactive test.
+The installed hook runs independently of the working tree. It rejects changes to executable inputs before running them. Review changed scripts, tests, Monitor.js, BadgeGate.swift and Icon.swift before reinstalling from a trusted checkout. The hook compiles the app locally and is not a sandbox for untrusted contributions.
+
+Run the checks on your latest commit without pushing with `git hook run pre-push -- --check-head`. The hook needs Node.js on Git’s PATH. If you use nvm, push from a terminal with Node.js active. The WebKit fixture below remains a separate interactive test.
 
 ### Tests
 
@@ -101,7 +103,7 @@ open -W ../Test/InboxCheck.app
 tail -n 1 "$TMPDIR/Marsul-Fixture-1A92.log"
 ```
 
-The last line should be `PASS`. This checks initial header hiding, link routing and detection of a new message. It does not verify live Facebook delivery or macOS banner visibility.
+The last line should be `PASS`. This checks initial header hiding, blocking simulated external clicks and detection of a new message. It does not verify live Facebook delivery or macOS banner visibility.
 
 When reporting a bug, include your macOS version and reproduction steps. Remove names, profile photos, message text, account identifiers and conversation URLs from screenshots or logs.
 

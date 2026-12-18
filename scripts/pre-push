@@ -1,26 +1,41 @@
 #!/bin/bash
+# Installed as a standalone copy. Never delegate to a working-tree hook.
 set -euo pipefail
-root=$(git rev-parse --show-toplevel)
+export GIT_NO_REPLACE_OBJECTS=1
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/marsul-push.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-
+# Files executed as scripts, imported by Node or compiled and run as tests.
+executed=(scripts/check-release.sh build.sh Icon.swift test.cjs Monitor.js BadgeGate.swift GateTests.swift)
+manifest() {
+  (cd "$1" && shasum -a 256 "${executed[@]}")
+}
+if [[ "${1:-}" == --manifest && $# == 1 ]]; then
+  manifest .
+  exit 0
+fi
 check_commit() {
-  local commit="$1" tree="$scratch/$1"
+  local commit="$1" tree="$scratch/$1" file
   [[ ! -d "$tree" ]] || return 0
-  echo "Marsul: testing ${commit:0:10} before push..."
-  mkdir "$tree"
-  git archive --format=tar "$commit" | tar -xf - -C "$tree"
-  local check="$tree/scripts/check-release.sh"
-  # Older revisions may predate the shared release check.
-  if [[ ! -f "$check" ]]; then
-    mkdir -p "$tree/scripts"
-    cp "$root/scripts/check-release.sh" "$check"
+  echo "Marsul: checking ${commit:0:10} before push..."
+  mkdir -p "$tree/scripts"
+  # Export only regular build inputs. No archive filters, symlinks or node_modules.
+  for file in "${executed[@]}" main.swift Window.swift Info.plist; do
+    case "$(git ls-tree "$commit" -- "$file")" in
+      '100644 blob '*|'100755 blob '*) ;;
+      *) echo "Missing or unsafe build input: $file" >&2; exit 1 ;;
+    esac
+    git cat-file blob "$commit:$file" > "$tree/$file"
+  done
+  manifest "$tree" > "$scratch/actual"
+  if ! diff -u "$0.sha256" "$scratch/actual"; then
+    echo "Marsul stopped before executing changed build or test code." >&2
+    echo "Review the changes. From a trusted checkout run bash scripts/install-hooks.sh to approve them." >&2
+    exit 1
   fi
-  bash "$check" </dev/null
+  (cd "$tree" && unset NODE_PATH NODE_OPTIONS BASH_ENV && bash scripts/check-release.sh </dev/null)
   echo "Marsul: checks passed for ${commit:0:10}."
 }
-
-if [[ ${1:-} == --check-head ]]; then
+if [[ ${1:-} == --check-head && $# == 1 ]]; then
   check_commit "$(git rev-parse HEAD)"
   exit 0
 fi

@@ -16,7 +16,7 @@ func chat(_ raw:String, base:URL=home)->URL?{
  return base.appendingPathComponent(String(path.dropFirst("/messages/".count)))
 }
 func trusted(_ u:URL)->Bool{
- u.scheme=="https" && ["www.facebook.com","facebook.com","m.facebook.com","accountscenter.facebook.com","www.messenger.com","messenger.com"].contains(u.host ?? "") && (u.port ?? 443)==443
+ u.scheme=="https" && u.user==nil && u.password==nil && ["www.facebook.com","facebook.com","m.facebook.com","accountscenter.facebook.com","www.messenger.com","messenger.com"].contains(u.host ?? "") && (u.port ?? 443)==443
 }
 final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKNavigationDelegate,WKScriptMessageHandler,UNUserNotificationCenterDelegate,WKDownloadDelegate{
  var badgeGate=BadgeGate()
@@ -31,6 +31,8 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
  var testCount=0
 
  var notificationStatus="No notifications sent this session"
+ var alertPaths=[String:String]()
+ var pendingClick:(url:URL,when:TimeInterval)?
  var lastAlert=[String:Date]()
  var latestRead=Set<String>()
  let fixture=CommandLine.arguments.contains("--fixture") || Bundle.main.bundleIdentifier=="com.geniescale.marsul.fixture"
@@ -48,6 +50,9 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
   prefs.removeObject(forKey:"seen")
   center.delegate=self
   let config=WKWebViewConfiguration(), world=WKContentWorld.world(name:"Marsul")
+  if fixture {config.websiteDataStore = .nonPersistent()}
+  // Let the offline test exercise the native popup guard even for scripted clicks.
+  config.preferences.javaScriptCanOpenWindowsAutomatically=fixture
   config.preferences.inactiveSchedulingPolicy = .none
   config.preferences.isElementFullscreenEnabled=true
   // Keep Facebook's client-side router from swallowing ordinary links.
@@ -61,7 +66,12 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
       if (!inbox() || event.defaultPrevented) return;
       const anchor = event.composedPath().find(el => el.matches?.('a[href]:not([download])'));
       if (!anchor) return;
-      const url = new URL(anchor.getAttribute('href'), document.baseURI);
+      let url;
+      try {url = new URL(anchor.getAttribute('href'), document.baseURI)} catch {return}
+      // Only the isolated main-frame listener can authorize an external launch.
+      if (event.isTrusted && event.button <= 1 && /^(https?:|mailto:)$/.test(url.protocol)) {
+        window.webkit.messageHandlers.inbox.postMessage({linkIntent:url.href});
+      }
       if (!/^https?:$/.test(url.protocol) || !/(^|\.)(facebook\.com|fb\.watch|fb\.com)$/.test(url.hostname)) return;
       if (/^\/(messages|login|checkpoint|recover|two_step_verification|dialog|privacy|ajax|videochat|messenger|call)(?:\/|$|\.php)/.test(url.pathname)) return;
       event.stopImmediatePropagation();
@@ -140,7 +150,12 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
 
   let c=UNMutableNotificationContent()
   c.interruptionLevel = .active
-  c.title=name;c.body=body;c.userInfo=["path":path=="row:test" ? "test":(path.hasPrefix("row:") ? "inbox":path)]
+  c.title=name;c.body=body
+  // Keep conversation paths local. Expired tokens open the inbox.
+  let token=UUID().uuidString
+  if alertPaths.count>=256,let first=alertPaths.keys.first {alertPaths.removeValue(forKey:first)}
+  alertPaths[token]=path
+  c.userInfo=["route":token]
   if prefs.bool(forKey:"sound"){c.sound = .default}
   let id=hashID(path)
   c.threadIdentifier=id
@@ -149,6 +164,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
   lastAlert[id]=Date()
   center.add(request){error in DispatchQueue.main.async{
    if let error{
+    self.alertPaths.removeValue(forKey:token)
     self.notificationStatus=error.localizedDescription
     if path=="row:test"{self.message(error.localizedDescription)}
     return
@@ -172,14 +188,24 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
   DispatchQueue.main.async { self.foregroundRequests+=1 }
  }
  func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler done:@escaping()->Void){
-  let path=response.notification.request.content.userInfo["path"] as? String ?? ""
-  DispatchQueue.main.async{self.show();if let u=chat(path,base:self.activeSite){self.go(u)}else if path=="inbox"{self.go(home)};done()}
+  let token=response.notification.request.content.userInfo["route"] as? String ?? ""
+  DispatchQueue.main.async{
+   self.show()
+   let path=self.alertPaths.removeValue(forKey:token) ?? "inbox"
+   if let u=chat(path,base:self.activeSite){self.go(u)}else if path != "row:test"{self.go(home)}
+   done()
+  }
  }
  func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage){
   if fixture, m.body as? String=="earlyBar=passed"{earlyBarPassed=true}
   if fixture {trace("received \(m.frameInfo.securityOrigin.host) \(m.body)") }
   guard m.webView===web,m.frameInfo.isMainFrame,(messengerHosts+["www.facebook.com"]).contains(m.frameInfo.securityOrigin.host),m.frameInfo.securityOrigin.protocol=="https",
-   let d=m.body as? [String:Any],let total=d["count"] as? Int,let rows=d["alerts"] as? [[String:Any]] else{return}
+   [0,443].contains(m.frameInfo.securityOrigin.port),let d=m.body as? [String:Any] else{return}
+  if let raw=d["linkIntent"] as? String,let url=URL(string:raw){
+   pendingClick=(url,ProcessInfo.processInfo.systemUptime)
+   return
+  }
+  guard let total=d["count"] as? Int,let rows=d["alerts"] as? [[String:Any]] else{return}
   if fixture{
    if total != 1{exit(3)}
    if let r=rows.first{
@@ -274,7 +300,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
   testCount+=1
   notify(path,"Marsul","Badge fallback test passed.")
  }
- @objc func clear(){center.removeAllDeliveredNotifications();center.removeAllPendingNotificationRequests()}
+ @objc func clear(){alertPaths.removeAll();center.removeAllDeliveredNotifications();center.removeAllPendingNotificationRequests()}
  @objc func toggle(_ i:NSMenuItem){
   guard let k=i.representedObject as? String else{return}
   if k=="login"{
@@ -339,7 +365,20 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
 
  func webView(_ w:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler done:@escaping(WKNavigationActionPolicy)->Void){
   guard let u=a.request.url else{done(.cancel);return}
-  // Handle ordinary clicks, new windows and script-driven top-level navigation.
+  let mainTarget=a.targetFrame?.isMainFrame != false
+  let intent=pendingClick
+  if mainTarget {pendingClick=nil}
+  let clicked=mainTarget && a.sourceFrame.isMainFrame && w===web &&
+   intent?.url==u && ProcessInfo.processInfo.systemUptime-(intent?.when ?? 0)<2 &&
+   u.user==nil && u.password==nil && a.request.httpMethod=="GET"
+  if !mainTarget {
+   let h=u.host?.lowercased() ?? ""
+   let frameHost=["facebook.com","messenger.com","fbcdn.net"].contains{h==$0 || h.hasSuffix("."+$0)}
+   let https=u.scheme=="https" && (u.port ?? 443)==443 && u.user==nil && u.password==nil
+   let blank=["about:blank","about:srcdoc"].contains(u.absoluteString)
+   done(blank || (https && frameHost) ? .allow:.cancel)
+   return
+  }
   let host=u.host?.lowercased() ?? ""
   let isFacebook=["facebook.com","fb.watch","fb.com"].contains{host==$0 || host.hasSuffix("."+$0)}
   let section=String(u.path.split(separator:"/").first ?? "").lowercased()
@@ -350,33 +389,36 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
      !internalRoute, host != "accountscenter.facebook.com",
      a.navigationType == .linkActivated || a.targetFrame==nil || (fromInbox && !section.isEmpty && a.sourceFrame.isMainFrame) {
    done(.cancel)
-   if fixture {fixtureURLs.append(u.path);trace("External "+u.absoluteString)}
-   else {NSWorkspace.shared.open(u)}
+   if fixture {
+    if clicked {trace("Trusted external click");return}
+    fixtureURLs.append(u.path);trace("Blocked simulated external link")
+   }else if clicked {NSWorkspace.shared.open(u)}
    return
   }
   if fixture {done(u==facebook || u.absoluteString=="about:blank" ? .allow:.cancel);return}
   if w===web, a.targetFrame?.isMainFrame==true, u.host=="www.facebook.com", u.path=="/", a.navigationType != .linkActivated, home==facebook, a.request.httpMethod=="GET", w.url?.path.hasPrefix("/messages") != true{
    done(.cancel);go(facebook);return
   }
-  if a.targetFrame?.isMainFrame==false || u.absoluteString=="about:blank" || trusted(u){
+  if u.absoluteString=="about:blank" || trusted(u){
    done(a.shouldPerformDownload ? .download:.allow);return
   }
   if u.scheme=="blob" || (u.scheme=="https" && u.host?.hasSuffix(".fbcdn.net")==true){done(.download);return}
-  if ["https","http","mailto"].contains(u.scheme ?? ""),a.navigationType == .linkActivated || a.targetFrame==nil{NSWorkspace.shared.open(u)}
+  if clicked, ["https","http","mailto"].contains(u.scheme ?? ""){NSWorkspace.shared.open(u)}
   done(.cancel)
  }
  func webView(_ w:WKWebView,createWebViewWith config:WKWebViewConfiguration,for a:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView?{
-  guard a.targetFrame==nil else{return nil}
+  guard a.targetFrame==nil,a.sourceFrame.isMainFrame,let u=a.request.url,
+        trusted(u) || u.absoluteString=="about:blank" else{return nil}
   let p=make(config);popups.append(p);p.makeKeyAndOrderFront(nil);return p.contentView as? WKWebView
  }
  func webViewDidClose(_ w:WKWebView){if w !== web{w.window?.close()}}
  func webView(_ w:WKWebView,runOpenPanelWith params:WKOpenPanelParameters,initiatedByFrame frame:WKFrameInfo,completionHandler done:@escaping([URL]?)->Void){
-  guard let window=w.window else{done(nil);return}
+  guard frame.isMainFrame,let page=w.url,trusted(page),let window=w.window else{done(nil);return}
   let p=NSOpenPanel();p.allowsMultipleSelection=params.allowsMultipleSelection
   p.beginSheetModal(for:window){done($0 == .OK ? p.urls:nil)}
  }
  func webView(_ w:WKWebView,requestMediaCapturePermissionFor origin:WKSecurityOrigin,initiatedByFrame frame:WKFrameInfo,type:WKMediaCaptureType,decisionHandler done:@escaping(WKPermissionDecision)->Void){
-  done(origin.protocol=="https" && ["www.facebook.com","www.messenger.com"].contains(origin.host) ? .prompt:.deny)
+  done(frame.isMainFrame && [0,443].contains(origin.port) && origin.protocol=="https" && ["www.facebook.com","www.messenger.com"].contains(origin.host) ? .prompt:.deny)
  }
  func webView(_ w:WKWebView,decidePolicyFor response:WKNavigationResponse,decisionHandler done:@escaping(WKNavigationResponsePolicy)->Void){
   let attachment=(response.response as? HTTPURLResponse)?.value(forHTTPHeaderField:"Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
@@ -390,7 +432,7 @@ final class App:NSObject,NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKN
  }
  func download(_ download:WKDownload,didFailWithError e:Error,resumeData:Data?){message(e.localizedDescription)}
  func webViewWebContentProcessDidTerminate(_ w:WKWebView){w.reload()}
- func webView(_ w:WKWebView,didFinish navigation:WKNavigation!){if w===web{retries=0}}
+ func webView(_ w:WKWebView,didFinish navigation:WKNavigation!){if w===web{retries=0;pendingClick=nil}}
  func webView(_ w:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError e:Error){
   guard w===web,(e as NSError).code != NSURLErrorCancelled,(e as NSError).domain==NSURLErrorDomain else{return}
   retries+=1;let attempt=retries

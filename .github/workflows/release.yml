@@ -11,19 +11,22 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: marsul-release
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    outputs:
+      version: ${{ steps.version.outputs.number }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -68,18 +71,46 @@ jobs:
         if: steps.version.outputs.number != ''
         run: bash scripts/check-release.sh
 
-      - name: Publish GitHub release
+      - name: Transfer verified ZIP
+        id: upload
         if: steps.version.outputs.number != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marsul-${{ github.run_attempt }}
+          path: Marsul-Mac-${{ steps.version.outputs.number }}.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: needs.build.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Publish GitHub release
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.number }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
         run: |
-          # Skip old manual reruns. A normal push still ships if a README edit follows.
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          archive="Marsul-Mac-$VERSION.zip"
+          [[ -f "$archive" && ! -L "$archive" ]] || exit 1
+          sha256sum "$archive" > "$RUNNER_TEMP/$archive.sha256"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
             head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
             [[ "$head_sha" == "$GITHUB_SHA" ]] || { echo "Select the latest main commit"; exit 1; }
           fi
-          archive="Marsul-Mac-$VERSION.zip"
-          gh release create "v$VERSION" "$archive" "$archive.sha256" \
+          gh release create "v$VERSION" "$archive" "$RUNNER_TEMP/$archive.sha256" \
             --target "$GITHUB_SHA" --title "Marsul $VERSION" --generate-notes \
             --notes "Download **$archive** for Apple silicon Macs running macOS 15 or later. This build is ad hoc signed and has no Apple notarization."
