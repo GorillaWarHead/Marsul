@@ -1,0 +1,101 @@
+name: Release Marsul
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: marsul-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the next release version
+        id: version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, plistlib, re, subprocess
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], text=True).strip()
+
+          def version(text):
+              if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', text):
+                  raise ValueError(f'Expected major.minor.patch, got {text!r}')
+              return tuple(map(int, text.split('.')))
+
+          with open('Info.plist', 'rb') as f:
+              info = plistlib.load(f)
+          base = version(info['CFBundleShortVersionString'])
+          tags = [t for t in git('tag', '--list', 'v*').splitlines()
+                  if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', t)]
+          latest = max((version(t[1:]) for t in tags), default=None)
+          if latest and latest >= base:
+              base = (*latest[:2], latest[2] + 1)
+          number = '.'.join(map(str, base))
+          # Leave the committed plist untouched. Only the runner's copy changes.
+          if set(tags).intersection(git('tag', '--points-at', 'HEAD').splitlines()):
+              print('This commit already has a version tag. Skipping.')
+          else:
+              info['CFBundleShortVersionString'] = number
+              info['CFBundleVersion'] = str(int(info['CFBundleVersion']) + int(os.environ['GITHUB_RUN_NUMBER']))
+              with open('Info.plist', 'wb') as f:
+                  plistlib.dump(info, f)
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                  print(f'number={number}', file=out)
+          PY
+
+      - name: Run inbox and badge tests
+        if: steps.version.outputs.number != ''
+        run: |
+          node test.cjs
+          xcrun swiftc BadgeGate.swift GateTests.swift -o "$RUNNER_TEMP/MarsulGateTests"
+          "$RUNNER_TEMP/MarsulGateTests"
+
+      - name: Build and verify Apple silicon ZIP
+        if: steps.version.outputs.number != ''
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          bash build.sh
+          lipo -verify_arch arm64 Marsul.app/Contents/MacOS/Marsul
+          archive="Marsul-Mac-$VERSION.zip"
+          ditto -c -k --keepParent Marsul.app "$archive"
+          ditto -x -k "$archive" "$RUNNER_TEMP/verify"
+          codesign --verify --strict "$RUNNER_TEMP/verify/Marsul.app"
+          shasum -a 256 "$archive" > "$archive.sha256"
+
+      - name: Publish GitHub release
+        if: steps.version.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          # Skip old manual reruns. A normal push still ships if a README edit follows.
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+            head_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            [[ "$head_sha" == "$GITHUB_SHA" ]] || { echo "Select the latest main commit"; exit 1; }
+          fi
+          archive="Marsul-Mac-$VERSION.zip"
+          gh release create "v$VERSION" "$archive" "$archive.sha256" \
+            --target "$GITHUB_SHA" --title "Marsul $VERSION" --generate-notes \
+            --notes "Download **$archive** for Apple silicon Macs running macOS 15 or later. This build is ad hoc signed and has no Apple notarization."
